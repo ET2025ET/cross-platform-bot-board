@@ -1,6 +1,6 @@
 # 跨平台 Bot 工作台
 
-英文说明：[README.en.md](README.en.md)
+English: [README.md](README.md)
 
 这是跨平台 Bot 工作台（Cross-platform Bot board）的开源项目。代码放在 GitHub 上。要用的人从这份仓库创建自己的副本，在自己的环境里运行，得到自己的工作台。数据和账号留在运行者自己的机器上，不接入别人的服务器。
 
@@ -31,7 +31,7 @@ python3 serve.py
 ## 中文与英文
 
 - 中文说明：本页
-- English: [README.en.md](README.en.md)
+- English: [README.md](README.md)
 - 中文启动说明页：[/zh/](zh/)
 - English setup page: [/en/](en/)
 
