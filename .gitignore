@@ -1,0 +1,5 @@
+data/
+*.sqlite
+sandbox_secret.txt
+__pycache__/
+*.pyc
