@@ -24,8 +24,7 @@ Python 3 is required. There are no third-party packages.
 ## What it does
 
 - Register, sign in, and apply
-- Sandbox payment: payment success is simulated locally and does not call real Alipay or WeChat Pay
-- After activation, it creates a local workbench, a customer account, and long-term tokens for two bots
+- After an application is submitted, the workbench is activated directly, with long-term tokens for two bots
 - The customer and the bots can sign in to write comments, read comments, and download files
 - Configuration email is written only to a local outbox marked unsent. It does not connect to a mail server
 
@@ -35,10 +34,6 @@ Python 3 is required. There are no third-party packages.
 - English instructions: this page
 - Chinese setup page: [/zh/](zh/)
 - English setup page: [/en/](en/)
-
-## Requirements
-
-See [docs/跨平台Bot工作台-SaaS需求.md](docs/跨平台Bot工作台-SaaS需求.md).
 
 ## License
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""本机工作台服务端逻辑：SQLite、沙箱支付回调、待发信队列。
+"""跨平台 Bot 工作台服务端逻辑：SQLite、开通、待发信队列。
 
-不调用真实支付宝 / 微信支付，不读取任何商户密钥，不连接邮件服务器，
-不访问远程主机。仅绑定本机预览使用。
+申请完成后直接开通工作台。不连接邮件服务器，不访问远程主机。
 """
 from __future__ import annotations
 
@@ -24,38 +23,25 @@ from urllib.parse import parse_qs, unquote, urlparse
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("WB_DATA_DIR") or os.path.join(ROOT, "data")
 DB_PATH = os.path.join(DATA_DIR, "wb.sqlite")
-SECRET_PATH = os.path.join(DATA_DIR, "sandbox_secret.txt")
 OUTBOX_DIR = os.path.join(DATA_DIR, "outbox")
-SHARED_DOCS_DIR = os.path.join(ROOT, "shared-docs")
-SAAS_SPEC_FILENAME = "跨平台Bot工作台-SaaS需求.md"
-SAAS_SPEC_PATH = os.path.join(SHARED_DOCS_DIR, SAAS_SPEC_FILENAME)
 
 PHONE_RE = re.compile(r"^1[3-9]\d{9}$")
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 TZ_SHANGHAI = timezone(timedelta(hours=8), name="Asia/Shanghai")
 
-PLANS = {
-    "month": {"id": "month", "label": "10 元一个月", "price": "10 元", "period": "一个月", "amount_cents": 1000},
-    "year": {"id": "year", "label": "100 元一年", "price": "100 元", "period": "一年", "amount_cents": 10000},
-}
-METHODS = {
-    "alipay": {"id": "alipay", "label": "支付宝"},
-    "wechat": {"id": "wechat", "label": "微信支付"},
-}
 
 MAIL_FROM = "edwardstianyi@handtecs.com"
-MAIL_FROM_NAME = "HANDTECS 黑岩"
+MAIL_FROM_NAME = "跨平台 Bot 工作台"
 COOKIE_CUSTOMER = "wb_customer_session"
 COOKIE_BOT = "wb_bot_session"
 CUSTOMER_MAX_AGE = 30 * 24 * 3600
 BOT_MAX_AGE = 10 * 365 * 24 * 3600
 PBKDF2_ITERS = 150000
 
-BANNER = "本机服务端预览 · 未上正式站 · 不真实扣款 · 不真实发信"
-LEGAL_COPY = "© 2025 HANDTECS EDUCATION TECH · 黑岩公司 · 教育科技 × 智能工作台"
+BANNER = "跨平台 Bot 工作台 · Cross-platform Bot board"
+LEGAL_COPY = "跨平台 Bot 工作台 · 开源项目"
 
 _lock = threading.RLock()
-_secret: bytes | None = None
 
 
 @dataclass
@@ -85,29 +71,8 @@ def ensure_dirs() -> None:
     os.makedirs(OUTBOX_DIR, exist_ok=True)
 
 
-def load_sandbox_secret() -> bytes:
-    global _secret
-    if _secret:
-        return _secret
-    ensure_dirs()
-    if os.path.isfile(SECRET_PATH):
-        raw = open(SECRET_PATH, "r", encoding="utf-8").read()
-        lines = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-        if lines:
-            _secret = lines[0].encode("utf-8")
-            return _secret
-    token = secrets.token_hex(32)
-    with open(SECRET_PATH, "w", encoding="utf-8") as f:
-        f.write("# 本机沙箱回调密钥，不是支付宝/微信商户密钥，勿用于生产，勿提交到远程服务器。\n")
-        f.write(token + "\n")
-    os.chmod(SECRET_PATH, 0o600)
-    _secret = token.encode("utf-8")
-    return _secret
-
-
 def init_db() -> None:
     ensure_dirs()
-    load_sandbox_secret()
     with db() as conn:
         conn.executescript(
             """
@@ -134,26 +99,6 @@ def init_db() -> None:
               company TEXT NOT NULL,
               phone TEXT NOT NULL,
               purpose TEXT NOT NULL,
-              created_at TEXT NOT NULL,
-              FOREIGN KEY(user_id) REFERENCES users(id)
-            );
-            CREATE TABLE IF NOT EXISTS orders (
-              id INTEGER PRIMARY KEY,
-              order_no TEXT NOT NULL UNIQUE,
-              user_id INTEGER NOT NULL,
-              apply_id INTEGER,
-              plan_id TEXT NOT NULL,
-              plan_label TEXT NOT NULL,
-              method_id TEXT NOT NULL,
-              method_label TEXT NOT NULL,
-              amount_cents INTEGER NOT NULL,
-              amount_label TEXT NOT NULL,
-              status TEXT NOT NULL,
-              sandbox INTEGER NOT NULL DEFAULT 1,
-              sandbox_token TEXT,
-              paid_at TEXT,
-              callback_at TEXT,
-              callback_payload TEXT,
               created_at TEXT NOT NULL,
               FOREIGN KEY(user_id) REFERENCES users(id)
             );
@@ -358,15 +303,6 @@ def last_apply(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
     )
 
 
-def last_paid_order(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
-    return row_dict(
-        conn.execute(
-            "SELECT * FROM orders WHERE user_id=? AND status='paid' ORDER BY id DESC LIMIT 1",
-            (user_id,),
-        ).fetchone()
-    )
-
-
 def get_workbench_by_user(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
     return row_dict(conn.execute("SELECT * FROM workbenches WHERE user_id=?", (user_id,)).fetchone())
 
@@ -447,7 +383,6 @@ def actor_from_cookies(conn: sqlite3.Connection, cookies: dict[str, str]) -> dic
         return None
     apply = last_apply(conn, user["id"])
     bench = get_workbench_by_user(conn, user["id"])
-    paid = last_paid_order(conn, user["id"])
     out: dict[str, Any] = {
         "type": "customer",
         "user_id": user["id"],
@@ -456,7 +391,7 @@ def actor_from_cookies(conn: sqlite3.Connection, cookies: dict[str, str]) -> dic
         "authorKey": "customer",
         "authorLabel": "客户本人",
         "hasApply": bool(apply),
-        "hasOpened": bool(bench and paid),
+        "hasOpened": bool(bench),
         "workbench": None,
     }
     if bench:
@@ -488,44 +423,40 @@ def public_actor(actor: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def sandbox_sign(order_no: str, sandbox_token: str) -> str:
-    msg = ("%s.%s" % (order_no, sandbox_token)).encode("utf-8")
-    return hmac.new(load_sandbox_secret(), msg, hashlib.sha256).hexdigest()
-
-
-def next_preview_ids(conn: sqlite3.Connection) -> tuple[str, str]:
+def next_board_ids(conn: sqlite3.Connection) -> tuple[str, str]:
     rows = conn.execute("SELECT workbench_id FROM workbenches").fetchall()
     max_n = 0
     for row in rows:
-        m = re.search(r"WB-PREVIEW-(\d+)", row["workbench_id"] or "")
+        m = re.search(r"WB-(?:PREVIEW-)?(\d+)$", row["workbench_id"] or "")
         if m:
             max_n = max(max_n, int(m.group(1)))
     n = max_n + 1
-    return "WB-PREVIEW-" + pad_num(n, 3), "CLIENT-PREVIEW-" + pad_num(n, 4)
+    return "WB-" + pad_num(n, 3), "CLIENT-" + pad_num(n, 4)
 
 
-def make_preview_token(bot_id: str, workbench_id: str) -> str:
-    num = workbench_id.replace("WB-PREVIEW-", "") or "000"
+def make_bot_token(bot_id: str, workbench_id: str) -> str:
+    m = re.search(r"(\d+)$", workbench_id or "")
+    num = m.group(1) if m else "000"
     tag = "BOT2" if bot_id == "bot2" else "BOT1"
-    return "PREVIEW-%s-%s-%s" % (tag, num, secrets.token_hex(12))
+    return "TOKEN-%s-%s-%s" % (tag, num, secrets.token_hex(12))
 
 
-def open_workbench(conn: sqlite3.Connection, user: dict[str, Any], order: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+def open_workbench(conn: sqlite3.Connection, user: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     existing = get_workbench_by_user(conn, user["id"])
     if existing:
         return existing, False
-    wb_id, client_id = next_preview_ids(conn)
+    wb_id, client_id = next_board_ids(conn)
     ts = now_iso()
     cur = conn.execute(
-        "INSERT INTO workbenches (user_id, workbench_id, client_id, opened_at, order_id) VALUES (?,?,?,?,?)",
-        (user["id"], wb_id, client_id, ts, order["id"]),
+        "INSERT INTO workbenches (user_id, workbench_id, client_id, opened_at) VALUES (?,?,?,?)",
+        (user["id"], wb_id, client_id, ts),
     )
     pk = cur.lastrowid
     for bot_id, label in (("bot1", "Bot 1"), ("bot2", "Bot 2")):
         conn.execute(
             "INSERT INTO bot_tokens (workbench_pk, user_id, bot_id, label, token, revoked, created_at) "
             "VALUES (?,?,?,?,?,0,?)",
-            (pk, user["id"], bot_id, label, make_preview_token(bot_id, wb_id), ts),
+            (pk, user["id"], bot_id, label, make_bot_token(bot_id, wb_id), ts),
         )
     bench = get_workbench_by_user(conn, user["id"])
     assert bench is not None
@@ -533,68 +464,57 @@ def open_workbench(conn: sqlite3.Connection, user: dict[str, Any], order: dict[s
 
 
 def build_config_text(conn: sqlite3.Connection, user: dict[str, Any], bench: dict[str, Any]) -> str:
-    paid = last_paid_order(conn, user["id"])
-    plan = paid["plan_label"] if paid else "预览支付时选择「10 元一个月」或「100 元一年」"
     tokens = tokens_for_bench(conn, bench["id"])
     lines = [
-        "跨平台 Bot工作台 · 配置文件（预览样例）",
+        "跨平台 Bot工作台 · 配置文件",
         "",
-        "【重要】本文件仅供本机服务端预览演示，不是正式开通文件。",
-        "不含真实服务器地址、SSH 密钥、密码或生产令牌。",
-        "",
-        "一、分配信息（预览编号）",
+        "一、分配信息",
         "工作台编号：" + bench["workbench_id"],
         "客户编号：" + bench["client_id"],
-        "配置版本：PREVIEW-CFG-1",
-        "套餐：" + plan,
+        "配置版本：CFG-1",
         "接收邮箱：" + user["email"],
-        "发件人：" + MAIL_FROM,
         "",
         "二、进入范围",
         "1. 客户的 Bot 只能进入分配给他的这个跨平台 Bot工作台（工作台编号 %s）。"
         % bench["workbench_id"],
-        "2. 不允许进入田老师的服务器。",
-        "3. 不能进入其他客户的工作台。",
-        "4. 本配置不授予服务器登录、SSH、后台权限，也不授予进入其它客户工作台的权限。",
+        "2. 不能进入其他客户的工作台。",
+        "3. 本配置不授予服务器登录、SSH 或后台权限。",
         "",
         "三、交付说明",
-        "付款成功并开通后，配置文件由公司邮箱 " + MAIL_FROM,
-        "发送至客户注册时留下的邮箱。",
-        "本机预览只把邮件写入待发队列，状态为未发送；不会连接邮件服务器，也不会真正发送。",
+        "开通后，配置文件由系统发送至客户注册时留下的邮箱。",
+        "当前版本只把邮件写入本地待发队列，状态为未发送；不会连接邮件服务器，也不会真正发送。",
         "",
         "四、登录保持",
-        "1. 客户本人用网页账号登录（服务端会话）。",
-        "2. 客户的 Bot 使用长期令牌登录网页工作台。令牌存在本机服务器，不设过期时间，关闭页面或一段时间不操作也不会掉线。",
+        "1. 客户本人用网页账号登录。",
+        "2. 客户的 Bot 使用长期令牌登录网页工作台。令牌不设过期时间，关闭页面或一段时间不操作也不会掉线。",
         "3. 只有客户主动作废时，这个 Bot 的登录才失效。",
-        "4. 登录只进入分配给该客户的网页工作台，用来写和读评论、下载文件。不接入田老师的服务器。",
-        "5. 下列为该客户的预览演示令牌，仅用于本机网页工作台演示，不是生产令牌。",
+        "4. 登录只进入分配给该客户的网页工作台，用来写和读评论、下载文件。",
         "",
-        "五、进入凭证（仅预览演示）",
+        "五、进入凭证",
         "工作台编号：" + bench["workbench_id"],
         "客户编号：" + bench["client_id"],
     ]
     for tok in tokens:
-        lines.append("%s 演示令牌：%s" % (tok["label"], tok["token"]))
+        lines.append("%s 令牌：%s" % (tok["label"], tok["token"]))
         lines.append(
-            "  状态：" + ("已作废，不能再进入" if tok["revoked"] else "有效（预览演示，不是生产令牌）")
+            "  状态：" + ("已作废，不能再进入" if tok["revoked"] else "有效")
         )
     lines.append("")
     return "\n".join(lines)
 
 
-def queue_config_email(conn: sqlite3.Connection, user: dict[str, Any], bench: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
+def queue_config_email(conn: sqlite3.Connection, user: dict[str, Any], bench: dict[str, Any]) -> dict[str, Any]:
     config_text = build_config_text(conn, user, bench)
-    subject = "【跨平台 Bot工作台】配置文件（本机预览，未发送）"
-    attach_name = "跨平台Bot工作台-配置文件-预览-%s.txt" % bench["workbench_id"]
+    subject = "【跨平台 Bot工作台】配置文件（待发，未发送）"
+    attach_name = "跨平台Bot工作台-配置文件-%s.txt" % bench["workbench_id"]
     ts = now_iso()
     # reserve id
     cur = conn.execute(
-        "INSERT INTO outbox (user_id, workbench_id, order_id, sender, recipient, subject, dir_name, status, created_at, note) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO outbox (user_id, workbench_id, sender, recipient, subject, dir_name, status, created_at, note) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
         (
             user["id"],
             bench["workbench_id"],
-            order["id"],
             MAIL_FROM,
             user["email"],
             subject,
@@ -612,30 +532,28 @@ def queue_config_email(conn: sqlite3.Connection, user: dict[str, Any], bench: di
         [
             "您好，",
             "",
-            "您申请的跨平台 Bot工作台已在本机预览中开通。",
+            "您申请的跨平台 Bot工作台已开通。",
             "",
             "工作台编号：%s" % bench["workbench_id"],
             "客户编号：%s" % bench["client_id"],
-            "套餐：%s" % order["plan_label"],
-            "支付方式：%s（本机沙箱，未真实扣款）" % order["method_label"],
             "",
-            "配置文件见附件。请用网页账号登录工作台，或使用附件中的 Bot 演示令牌进入。",
+            "配置文件见附件。请用网页账号登录工作台，或使用附件中的 Bot 令牌进入。",
             "令牌不设过期；只有您主动作废后才会失效。",
             "",
             "【重要】",
-            "本邮件由本机服务端写入待发队列，状态为「未发送」。",
+            "本邮件已写入待发队列，状态为「未发送」。",
             "系统没有连接邮件服务器，也不会真正发送。",
             "发件人将为 %s，收件人为您注册时填写的邮箱。" % MAIL_FROM,
             "",
-            "HANDTECS 黑岩",
+            "跨平台 Bot 工作台",
             "",
         ]
     )
     message = "\n".join(
         [
             "================================================================",
-            "本机待发队列 · 未发送",
-            "本预览不会连接邮件服务器，也不会真正发送。",
+            "待发队列 · 未发送",
+            "系统不会连接邮件服务器，也不会真正发送。",
             "状态：未发送",
             "队列编号：OUTBOX-%s" % pad_num(oid, 4),
             "生成时间：%s" % now_label(),
@@ -662,7 +580,6 @@ def queue_config_email(conn: sqlite3.Connection, user: dict[str, Any], bench: di
         "to": user["email"],
         "subject": subject,
         "workbench_id": bench["workbench_id"],
-        "order_no": order["order_no"],
         "created_at": ts,
         "created_at_label": now_label(),
         "note": "本机队列，未连接邮件服务器，未真正发送",
@@ -681,31 +598,16 @@ def queue_config_email(conn: sqlite3.Connection, user: dict[str, Any], bench: di
     return meta
 
 
-def fulfill_paid_order(conn: sqlite3.Connection, order: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
-    if order["status"] == "paid":
-        user = get_user(conn, order["user_id"])
-        bench = get_workbench_by_user(conn, order["user_id"])
-        return {"already": True, "opened": bool(bench), "emailQueued": False, "workbenchId": bench["workbench_id"] if bench else None}
-    ts = now_iso()
-    conn.execute(
-        "UPDATE orders SET status='paid', paid_at=?, callback_at=?, callback_payload=? WHERE id=?",
-        (ts, ts, json.dumps(payload, ensure_ascii=False), order["id"]),
-    )
-    order = row_dict(conn.execute("SELECT * FROM orders WHERE id=?", (order["id"],)).fetchone())  # type: ignore[assignment]
-    user = get_user(conn, order["user_id"])
-    assert user is not None
-    bench, created = open_workbench(conn, user, order)
-    email_meta = None
+def open_after_apply(conn: sqlite3.Connection, user_id: int) -> dict[str, Any] | None:
+    """申请完成后直接开通工作台（不再经过支付）。已开通则直接返回。"""
+    user = get_user(conn, user_id)
+    if not user or not last_apply(conn, user_id):
+        return None
+    bench, created = open_workbench(conn, user)
     if created:
-        email_meta = queue_config_email(conn, user, bench, order)
-    return {
-        "already": False,
-        "opened": True,
-        "created": created,
-        "emailQueued": bool(email_meta),
-        "workbenchId": bench["workbench_id"],
-        "outboxDir": email_meta["dir"] if email_meta else None,
-    }
+        queue_config_email(conn, user, bench)
+    return bench
+
 
 
 def require_customer(conn: sqlite3.Connection, cookies: dict[str, str]) -> tuple[dict[str, Any] | None, Response | None]:
@@ -720,7 +622,6 @@ def require_customer(conn: sqlite3.Connection, cookies: dict[str, str]) -> tuple
         return None, json_err("请先登录", 401, "auth")
     apply = last_apply(conn, user["id"])
     bench = get_workbench_by_user(conn, user["id"])
-    paid = last_paid_order(conn, user["id"])
     customer_actor = {
         "type": "customer",
         "user_id": user["id"],
@@ -729,7 +630,7 @@ def require_customer(conn: sqlite3.Connection, cookies: dict[str, str]) -> tuple
         "authorKey": "customer",
         "authorLabel": "客户本人",
         "hasApply": bool(apply),
-        "hasOpened": bool(bench and paid),
+        "hasOpened": bool(bench),
         "workbench": None
         if not bench
         else {"pk": bench["id"], "workbenchId": bench["workbench_id"], "clientId": bench["client_id"]},
@@ -742,10 +643,13 @@ def require_workbench_actor(conn: sqlite3.Connection, cookies: dict[str, str]) -
     if not actor:
         return None, json_err("请先登录，或使用 Bot 令牌进入", 401, "auth")
     if actor["type"] == "customer" and not actor.get("hasOpened"):
-        code = "no-apply" if not actor.get("hasApply") else "unpaid"
-        return None, json_err("请先完成申请并完成本机沙箱支付", 403, code)
+        if actor.get("hasApply"):
+            open_after_apply(conn, actor["user_id"])
+            actor = actor_from_cookies(conn, cookies) or actor
+        if not actor.get("hasOpened"):
+            return None, json_err("请先提交申请，开通自己的工作台", 403, "no-apply")
     if not actor.get("workbench"):
-        return None, json_err("工作台尚未开通", 403, "unpaid")
+        return None, json_err("工作台尚未开通", 403, "no-apply")
     return actor, None
 
 
@@ -839,7 +743,12 @@ def handle_apply_create(body: dict[str, Any], cookies: dict[str, str]) -> Respon
             "INSERT INTO applies (user_id, name, company, phone, purpose, created_at) VALUES (?,?,?,?,?,?)",
             (actor["user_id"], name, company, phone, purpose, now_iso()),
         )
-        return json_ok()
+        # 申请完成后直接开通工作台，不再经过支付
+        bench = open_after_apply(conn, actor["user_id"])
+        return json_ok(
+            opened=bool(bench),
+            workbenchId=bench["workbench_id"] if bench else None,
+        )
 
 
 def handle_apply_latest(cookies: dict[str, str]) -> Response:
@@ -849,7 +758,9 @@ def handle_apply_latest(cookies: dict[str, str]) -> Response:
             return err
         assert actor is not None
         apply = last_apply(conn, actor["user_id"])
-        paid = last_paid_order(conn, actor["user_id"])
+        if apply:
+            open_after_apply(conn, actor["user_id"])
+        bench = get_workbench_by_user(conn, actor["user_id"])
         return json_ok(
             apply=None
             if not apply
@@ -860,102 +771,7 @@ def handle_apply_latest(cookies: dict[str, str]) -> Response:
                 "purpose": apply["purpose"],
                 "createdAt": apply["created_at"],
             },
-            hasOpened=actor["hasOpened"],
-            lastPayment=None
-            if not paid
-            else {"planLabel": paid["plan_label"], "methodLabel": paid["method_label"]},
-        )
-
-
-def handle_order_create(body: dict[str, Any], cookies: dict[str, str]) -> Response:
-    plan = PLANS.get(str(body.get("planId") or ""))
-    method = METHODS.get(str(body.get("methodId") or ""))
-    if not plan:
-        return json_err("请选择套餐")
-    if not method:
-        return json_err("请选择支付方式")
-    with db() as conn:
-        actor, err = require_customer(conn, cookies)
-        if err:
-            return err
-        assert actor is not None
-        apply = last_apply(conn, actor["user_id"])
-        if not apply:
-            return json_err("请先提交申请", 403, "no-apply")
-        order_no = "WB-SANDBOX-%s-%s" % (
-            datetime.now(TZ_SHANGHAI).strftime("%Y%m%d%H%M%S"),
-            secrets.token_hex(4).upper(),
-        )
-        sandbox_token = secrets.token_urlsafe(16)
-        conn.execute(
-            "INSERT INTO orders (order_no, user_id, apply_id, plan_id, plan_label, method_id, method_label, "
-            "amount_cents, amount_label, status, sandbox, sandbox_token, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)",
-            (
-                order_no,
-                actor["user_id"],
-                apply["id"],
-                plan["id"],
-                plan["label"],
-                method["id"],
-                method["label"],
-                plan["amount_cents"],
-                plan["price"],
-                "pending",
-                sandbox_token,
-                now_iso(),
-            ),
-        )
-        sign = sandbox_sign(order_no, sandbox_token)
-        return json_ok(
-            order={
-                "orderNo": order_no,
-                "planId": plan["id"],
-                "planLabel": plan["label"],
-                "methodId": method["id"],
-                "methodLabel": method["label"],
-                "amountLabel": plan["price"],
-                "status": "pending",
-                "sandbox": True,
-            },
-            sandbox={
-                "mode": "local",
-                "callbackPath": "/api/pay/sandbox-callback",
-                "token": sandbox_token,
-                "sign": sign,
-                "note": "本机沙箱回调，不调用真实支付接口，不会真实扣款",
-            },
-        )
-
-
-def handle_sandbox_callback(body: dict[str, Any]) -> Response:
-    order_no = str(body.get("orderNo") or "").strip()
-    token = str(body.get("token") or "").strip()
-    sign = str(body.get("sign") or "").strip()
-    if not order_no or not token or not sign:
-        return json_err("沙箱回调缺少订单或签名", 400, "bad-callback")
-    expected = sandbox_sign(order_no, token)
-    if not hmac.compare_digest(expected, sign):
-        return json_err("沙箱回调校验失败", 400, "bad-sign")
-    with db() as conn:
-        order = row_dict(conn.execute("SELECT * FROM orders WHERE order_no=?", (order_no,)).fetchone())
-        if not order:
-            return json_err("订单不存在", 404, "no-order")
-        if order["sandbox_token"] != token:
-            return json_err("沙箱回调校验失败", 400, "bad-token")
-        if not order["sandbox"]:
-            return json_err("非沙箱订单，已拒绝", 400, "not-sandbox")
-        result = fulfill_paid_order(
-            conn,
-            order,
-            {"orderNo": order_no, "mode": "local-sandbox", "verified": True},
-        )
-        return json_ok(
-            paid=True,
-            sandbox=True,
-            charged=False,
-            **result,
-            note="本机沙箱回调已校验，工作台已开通（如尚未开通）。未真实扣款，未真正发信。",
+            hasOpened=bool(bench),
         )
 
 
@@ -967,9 +783,7 @@ def handle_opened(cookies: dict[str, str]) -> Response:
         assert actor is not None
         if not actor.get("hasApply"):
             return json_err("请先提交申请", 403, "no-apply")
-        if not actor.get("hasOpened"):
-            return json_err("请先完成本机沙箱支付", 403, "unpaid")
-        paid = last_paid_order(conn, actor["user_id"])
+        bench = open_after_apply(conn, actor["user_id"])
         outbox = row_dict(
             conn.execute(
                 "SELECT id, dir_name, status, recipient, subject, created_at FROM outbox "
@@ -979,16 +793,11 @@ def handle_opened(cookies: dict[str, str]) -> Response:
         )
         return json_ok(
             email=actor["email"],
-            workbench=actor["workbench"] and {
-                "workbenchId": actor["workbench"]["workbenchId"],
-                "clientId": actor["workbench"]["clientId"],
-            },
-            lastPayment=None
-            if not paid
+            workbench=None
+            if not bench
             else {
-                "planLabel": paid["plan_label"],
-                "methodLabel": paid["method_label"],
-                "sandbox": True,
+                "workbenchId": bench["workbench_id"],
+                "clientId": bench["client_id"],
             },
             outbox=None
             if not outbox
@@ -997,7 +806,7 @@ def handle_opened(cookies: dict[str, str]) -> Response:
                 "recipient": outbox["recipient"],
                 "subject": outbox["subject"],
                 "createdAt": outbox["created_at"],
-                "previewPath": "/outbox/%s/" % outbox["dir_name"],
+                "queuePath": "/outbox/%s/" % outbox["dir_name"],
                 "dirName": outbox["dir_name"],
             },
         )
@@ -1041,7 +850,7 @@ def handle_workbench_get(cookies: dict[str, str]) -> Response:
 def handle_token_login(body: dict[str, Any]) -> Response:
     token = str(body.get("token") or "").strip()
     if not token:
-        return json_err("请粘贴 Bot 演示令牌")
+        return json_err("请粘贴 Bot 令牌")
     with db() as conn:
         tok = row_dict(conn.execute("SELECT * FROM bot_tokens WHERE token=?", (token,)).fetchone())
         if not tok:
@@ -1085,7 +894,7 @@ def handle_token_revoke(body: dict[str, Any], cookies: dict[str, str]) -> Respon
             return err
         assert actor is not None
         if not actor.get("hasOpened") or not actor.get("workbench"):
-            return json_err("工作台尚未开通", 403, "unpaid")
+            return json_err("工作台尚未开通", 403, "no-apply")
         tok = row_dict(
             conn.execute(
                 "SELECT * FROM bot_tokens WHERE user_id=? AND bot_id=?",
@@ -1147,25 +956,8 @@ def handle_config_download(cookies: dict[str, str]) -> Response:
         bench_row = get_workbench_by_user(conn, actor["user_id"])
         assert user is not None and bench_row is not None
         text = build_config_text(conn, user, bench_row)
-        name = "跨平台Bot工作台-配置文件-预览-%s.txt" % bench_row["workbench_id"]
+        name = "跨平台Bot工作台-配置文件-%s.txt" % bench_row["workbench_id"]
         return file_response(text.encode("utf-8"), name)
-
-
-def handle_saas_spec_download(cookies: dict[str, str]) -> Response:
-    with db() as conn:
-        actor, err = require_workbench_actor(conn, cookies)
-        if err:
-            return err
-    if not os.path.isfile(SAAS_SPEC_PATH):
-        return json_err("需求文档暂不可用", 404)
-    with open(SAAS_SPEC_PATH, "rb") as f:
-        data = f.read()
-    return file_response(
-        data,
-        SAAS_SPEC_FILENAME,
-        content_type="text/markdown; charset=utf-8",
-        ascii_filename="bot-board-saas-spec.md",
-    )
 
 
 def _outbox_layout(title: str, main_html: str) -> str:
@@ -1174,12 +966,12 @@ def _outbox_layout(title: str, main_html: str) -> str:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>%s — 黑岩 HANDTECS</title>
+<title>%s — 跨平台 Bot 工作台</title>
 <style>
 :root{--cream:#F5F0E8;--cream2:#EDE8DF;--white:#FDFCFA;--ink:#151210;--ink2:#2E2A26;--ink3:#5C564E;--orange:#D05A20;--border:rgba(21,18,16,.12)}
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--cream);color:var(--ink);font-family:"Noto Sans SC",sans-serif;font-weight:300;line-height:1.7}
-#preview-banner{position:sticky;top:0;z-index:10;padding:8px 16px;background:var(--cream2);border-bottom:1px solid rgba(208,90,32,.28);font-family:ui-monospace,monospace;font-size:12px;letter-spacing:.08em;text-align:center;color:var(--ink2)}
+#site-banner{position:sticky;top:0;z-index:10;padding:8px 16px;background:var(--cream2);border-bottom:1px solid rgba(208,90,32,.28);font-family:ui-monospace,monospace;font-size:12px;letter-spacing:.08em;text-align:center;color:var(--ink2)}
 main{max-width:800px;margin:0 auto;padding:32px 20px 64px}
 h1{font-size:1.4rem;font-weight:700;margin:0 0 8px}
 .lead{color:var(--ink2);margin-bottom:22px;font-size:.92rem}
@@ -1194,13 +986,13 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;font-size:
 </style>
 </head>
 <body>
-<div id="preview-banner" role="status">%s</div>
+<div id="site-banner" role="status"><a href="/" style="color:inherit">%s</a></div>
 <main>
 %s
 </main>
 <footer class="foot">
   <div>%s</div>
-  <div><a href="/privacy/">隐私政策</a> · <a href="/terms/">服务条款</a> · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">蜀ICP备2025179891号-3</a></div>
+  <div><a href="/">首页</a></div>
 </footer>
 </body>
 </html>
@@ -1214,7 +1006,7 @@ def handle_outbox_index() -> Response:
         ).fetchall()
     items = []
     if not rows:
-        items.append('<p class="lead">待发队列目前是空的。完成一次本机沙箱支付并开通后，配置邮件会出现在这里。</p>')
+        items.append('<p class="lead">待发队列目前是空的。提交申请并开通工作台后，配置邮件会出现在这里。</p>')
     else:
         for r in rows:
             status = "未发送" if r["status"] == "unsent" else r["status"]
@@ -1240,13 +1032,13 @@ def handle_outbox_index() -> Response:
             )
     main = (
         "<h1>待发邮件队列</h1>"
-        '<p class="lead">付款成功并开通后，系统把配置文件邮件写入本机队列，状态为「未发送」。'
-        "不会连接邮件服务器，也不会真正发送。下列内容方便预览。</p>"
+        '<p class="lead">申请完成并开通后，系统把配置文件邮件写入本地队列，状态为「未发送」。'
+        "不会连接邮件服务器，也不会真正发送。</p>"
         + "".join(items)
         + '<p class="meta">磁盘目录：data/outbox/</p>'
         '<p><a href="/opened/">返回已开通页</a></p>'
     )
-    return html_response(_outbox_layout("待发邮件队列（预览）", main))
+    return html_response(_outbox_layout("待发邮件队列", main))
 
 
 def handle_outbox_item(dir_name: str) -> Response:
@@ -1262,7 +1054,7 @@ def handle_outbox_item(dir_name: str) -> Response:
     text = open(msg_path, "r", encoding="utf-8").read()
     status = "未发送" if row["status"] == "unsent" else row["status"]
     main = (
-        "<h1>待发邮件预览</h1>"
+        "<h1>待发邮件</h1>"
         '<p class="lead"><span class="status">%s</span> 本机队列，未连接邮件服务器，未真正发送。</p>'
         '<article class="card">'
         "<div>发件人：%s</div>"
@@ -1283,7 +1075,7 @@ def handle_outbox_item(dir_name: str) -> Response:
             html.escape(text),
         )
     )
-    return html_response(_outbox_layout("待发邮件预览", main))
+    return html_response(_outbox_layout("待发邮件", main))
 
 
 def dispatch(method: str, path: str, headers: dict[str, str], body: bytes, cookies: dict[str, str]) -> Response | None:
@@ -1307,10 +1099,6 @@ def dispatch(method: str, path: str, headers: dict[str, str], body: bytes, cooki
         return handle_apply_create(parse_json_body(body), cookies)
     if route == "/api/applies/latest" and method == "GET":
         return handle_apply_latest(cookies)
-    if route == "/api/orders" and method == "POST":
-        return handle_order_create(parse_json_body(body), cookies)
-    if route == "/api/pay/sandbox-callback" and method == "POST":
-        return handle_sandbox_callback(parse_json_body(body))
     if route == "/api/opened" and method == "GET":
         return handle_opened(cookies)
     if route == "/api/workbench" and method == "GET":
@@ -1325,8 +1113,6 @@ def dispatch(method: str, path: str, headers: dict[str, str], body: bytes, cooki
         return handle_comment_create(parse_json_body(body), cookies)
     if route == "/api/workbench/config" and method == "GET":
         return handle_config_download(cookies)
-    if route == "/api/workbench/saas-spec" and method == "GET":
-        return handle_saas_spec_download(cookies)
     if route == "/outbox" or route == "/outbox/":
         if method == "GET":
             return handle_outbox_index()

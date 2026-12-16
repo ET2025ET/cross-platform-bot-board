@@ -1,6 +1,6 @@
 /**
- * 跨平台 Bot工作台 — 本机服务端预览前端。
- * 调用同源 /api/*，账号、申请、订单、工作台、评论均保存在本机 SQLite。
+ * 跨平台 Bot 工作台（Cross-platform Bot board）前端。
+ * 调用同源 /api/*，账号、申请、工作台、评论均保存在本机 SQLite。
  * 不要向外部 API POST，不要发送邮件，不要连接邮件服务器，不要在控制台打印密码或令牌。
  */
 (function (global) {
@@ -22,7 +22,7 @@
     if (next.charAt(0) !== '/') return '/apply/';
     if (next.indexOf('//') === 0 || next.indexOf('\\') >= 0) return '/apply/';
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(next)) return '/apply/';
-    var allowed = ['/apply/', '/register/', '/login/', '/pay/', '/opened/', '/workbench/', '/'];
+    var allowed = ['/apply/', '/register/', '/login/', '/opened/', '/workbench/', '/'];
     for (var i = 0; i < allowed.length; i++) {
       if (next === allowed[i] || next.indexOf(allowed[i]) === 0) return next;
     }
@@ -224,10 +224,11 @@
     box.id = 'wb-success';
     box.innerHTML =
       '<div class="wb-success-icon" aria-hidden="true">✓</div>' +
-      '<div class="wb-success-msg">已收到申请，我们会联系你</div>' +
-      '<div class="wb-success-sub">下一步请选择套餐并完成本机沙箱支付（不会真实扣款）。</div>' +
+      '<div class="wb-success-msg">申请已完成，你的工作台已开通</div>' +
+      '<div class="wb-success-sub">可以直接进入工作台，写评论、读评论、下载文件。</div>' +
       '<div class="wb-actions">' +
-      '<a class="btn-orange" href="/pay/">去支付（预览）</a>' +
+      '<a class="btn-orange" href="/workbench/">进入工作台</a>' +
+      '<a class="wb-btn-secondary" href="/opened/">查看已开通页</a>' +
       '<button type="button" class="wb-btn-secondary" id="wb-again">再写一条</button>' +
       '</div>';
     if (form) form.style.display = 'none';
@@ -264,8 +265,8 @@
         if (data.ok && data.apply && tip) {
           tip.hidden = false;
           var extra = data.hasOpened
-            ? ' 若已完成本机沙箱支付，可直接查看<a href="/opened/">已开通页</a>。'
-            : ' 也可前往<a href="/pay/">本机沙箱支付</a>。';
+            ? ' 工作台已开通，可<a href="/workbench/">进入工作台</a>或查看<a href="/opened/">已开通页</a>。'
+            : '';
           tip.innerHTML =
             '你此前已提交过申请（' +
             formatTime(data.apply.createdAt) +
@@ -295,101 +296,6 @@
     });
   }
 
-  function setChoice(group, selected) {
-    var items = group.querySelectorAll('[data-value]');
-    for (var i = 0; i < items.length; i++) {
-      var on = items[i].getAttribute('data-value') === selected;
-      items[i].classList.toggle('is-on', on);
-      items[i].setAttribute('aria-pressed', on ? 'true' : 'false');
-    }
-    group.setAttribute('data-selected', selected || '');
-  }
-
-  function bindPayPage() {
-    var root = document.getElementById('wb-pay');
-    if (!root) return;
-    requireCustomerPage('/pay/', function (actor) {
-      bindSessionBar(document.getElementById('wb-session'), actor, '/pay/');
-      api('/api/applies/latest').then(function (data) {
-        if (!data.ok && data.code === 'auth') {
-          location.replace('/login/?next=' + encodeURIComponent('/pay/'));
-          return;
-        }
-        if (!data.apply) {
-          location.replace('/apply/');
-          return;
-        }
-        var paidTip = document.getElementById('wb-paid-tip');
-        if (data.lastPayment && paidTip) {
-          paidTip.hidden = false;
-          paidTip.innerHTML =
-            '本账号已完成本机沙箱支付「' +
-            (data.lastPayment.planLabel || '') +
-            ' / ' +
-            (data.lastPayment.methodLabel || '') +
-            '」（未真实扣款）。可<a href="/opened/">查看已开通页</a>，或再走一次沙箱支付。';
-        }
-      });
-
-      var planGroup = document.getElementById('wb-plans');
-      var methodGroup = document.getElementById('wb-methods');
-      var status = document.getElementById('wb-status');
-      if (planGroup) {
-        setChoice(planGroup, planGroup.getAttribute('data-selected') || 'month');
-        planGroup.addEventListener('click', function (e) {
-          var btn = e.target.closest('[data-value]');
-          if (btn) {
-            setChoice(planGroup, btn.getAttribute('data-value'));
-            setStatus(status, '', '');
-          }
-        });
-      }
-      if (methodGroup) {
-        setChoice(methodGroup, methodGroup.getAttribute('data-selected') || '');
-        methodGroup.addEventListener('click', function (e) {
-          var btn = e.target.closest('[data-value]');
-          if (btn) {
-            setChoice(methodGroup, btn.getAttribute('data-value'));
-            setStatus(status, '', '');
-          }
-        });
-      }
-
-      var payBtn = document.getElementById('wb-simulate-pay');
-      if (payBtn) {
-        payBtn.addEventListener('click', function () {
-          var planId = planGroup ? planGroup.getAttribute('data-selected') : '';
-          var methodId = methodGroup ? methodGroup.getAttribute('data-selected') : '';
-          payBtn.disabled = true;
-          api('/api/orders', { method: 'POST', body: { planId: planId, methodId: methodId } })
-            .then(function (created) {
-              if (!created.ok) {
-                payBtn.disabled = false;
-                setStatus(status, created.error || '下单失败', 'err');
-                if (created.code === 'no-apply') location.href = '/apply/';
-                return null;
-              }
-              var box = created.sandbox || {};
-              return api('/api/pay/sandbox-callback', {
-                method: 'POST',
-                body: { orderNo: created.order.orderNo, token: box.token, sign: box.sign }
-              });
-            })
-            .then(function (paid) {
-              if (!paid) return;
-              payBtn.disabled = false;
-              if (!paid.ok) {
-                setStatus(status, paid.error || '沙箱回调失败', 'err');
-                return;
-              }
-              setStatus(status, '本机沙箱支付已校验，正在进入已开通页…', 'ok');
-              location.href = '/opened/';
-            });
-        });
-      }
-    });
-  }
-
   function downloadConfig(statusEl) {
     return downloadWorkbenchFile('/api/workbench/config', statusEl);
   }
@@ -407,7 +313,7 @@
               throw new Error((data && data.error) || '下载失败');
             });
         }
-        var name = '跨平台Bot工作台-配置文件-预览.txt';
+        var name = '跨平台Bot工作台-配置文件.txt';
         var disp = res.headers.get('Content-Disposition') || '';
         var star = disp.match(/filename\*=UTF-8''([^;]+)/);
         if (star) {
@@ -447,27 +353,17 @@
             location.replace('/login/?next=' + encodeURIComponent('/opened/'));
             return;
           }
-          location.replace(data.code === 'no-apply' ? '/apply/' : '/pay/');
+          location.replace('/apply/');
           return;
         }
         bindSessionBar(document.getElementById('wb-session'), actor, '/opened/');
         var emailEl = document.getElementById('wb-opened-email');
         if (emailEl) emailEl.textContent = data.email || '（尚未填写邮箱）';
-        var planEl = document.getElementById('wb-opened-plan');
-        if (planEl && data.lastPayment) {
-          planEl.hidden = false;
-          planEl.textContent =
-            '已选套餐：' +
-            (data.lastPayment.planLabel || '') +
-            ' · 支付方式：' +
-            (data.lastPayment.methodLabel || '') +
-            '（本机沙箱，未真实扣款）';
-        }
         var noteEl = document.getElementById('wb-opened-mail-note');
         if (noteEl && data.outbox) {
           noteEl.innerHTML =
-            '配置邮件已写入本机待发队列，状态为「未发送」，不会真正发送。可<a href="' +
-            data.outbox.previewPath +
+            '配置邮件已写入待发队列，状态为「未发送」，不会真正发送。可<a href="' +
+            data.outbox.queuePath +
             '">查看待发邮件</a>。';
         }
         var btn = document.getElementById('wb-download-config');
@@ -604,7 +500,7 @@
         return data;
       }
       if (data.code === 'unpaid' || data.code === 'no-apply') {
-        location.replace(data.code === 'no-apply' ? '/apply/' : '/pay/');
+        location.replace('/apply/');
         return data;
       }
       showGate();
@@ -673,13 +569,6 @@
       });
     }
 
-    var specBtn = document.getElementById('wb-download-saas-spec');
-    if (specBtn) {
-      specBtn.addEventListener('click', function () {
-        downloadWorkbenchFile('/api/workbench/saas-spec', document.getElementById('wb-file-status'));
-      });
-    }
-
     var tokenList = document.getElementById('wb-token-list');
     if (tokenList) {
       tokenList.addEventListener('click', function (e) {
@@ -724,7 +613,6 @@
     if (page === 'register') bindRegisterPage();
     else if (page === 'login') bindLoginPage();
     else if (page === 'apply') bindApplyPage();
-    else if (page === 'pay') bindPayPage();
     else if (page === 'opened') bindOpenedPage();
     else if (page === 'workbench') bindWorkbenchPage();
   }

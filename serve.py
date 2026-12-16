@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""本机预览服务：静态页面 + 工作台 API（SQLite）。
+"""跨平台 Bot 工作台服务：静态页面 + 工作台 API（SQLite）。
 
-默认监听 127.0.0.1:8765。不访问任何远程服务器，不调用真实支付，不连接邮件服务器。
+默认监听 127.0.0.1:8765。不访问任何远程服务器，不连接邮件服务器。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ MAX_TRIES = 20
 MAX_BODY = 1_000_000
 
 
-class PreviewHandler(SimpleHTTPRequestHandler):
+class BoardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=ROOT, **kwargs)
 
@@ -47,7 +47,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", resp.content_type)
         self.send_header("Content-Length", str(len(resp.body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Preview", "local-only")
+        self.send_header("X-Content-Type-Options", "nosniff")
         for key, value in resp.headers:
             self.send_header(key, value)
         for cookie in resp.cookies:
@@ -89,13 +89,11 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         norm = posixpath.normpath(raw)
         if norm == "/data" or norm.startswith("/data/"):
             return True
-        if norm == "/shared-docs" or norm.startswith("/shared-docs/"):
-            return True
         ext = posixpath.splitext(norm)[1].lower()
         if ext in {".py", ".pyc", ".sqlite", ".sqlite3", ".db"}:
             return True
         base = posixpath.basename(norm)
-        if base in {"sandbox_secret.txt", "wb_app.py", "serve.py"}:
+        if base in {"wb_app.py", "serve.py"}:
             return True
         # translated path check
         try:
@@ -156,15 +154,15 @@ def main() -> None:
     host = os.environ.get("WB_HOST") or "127.0.0.1"
     wanted = DEFAULT_PORT
     port = pick_port(host, wanted)
-    with ThreadingServer((host, port), PreviewHandler) as httpd:
+    with ThreadingServer((host, port), BoardHandler) as httpd:
         url = "http://%s:%s/" % (host, port)
-        print("Serving local workbench preview at %s" % url)
+        print("Serving Cross-platform Bot board at %s" % url)
         print("Root: %s" % ROOT)
         print("Data: %s" % wb_app.DATA_DIR)
         print("Outbox: %s" % wb_app.OUTBOX_DIR)
         if port != wanted:
             print("Note: port %s was busy, using %s instead." % (wanted, port))
-        print("Binds only to %s. No remote payment or mail connections." % host)
+        print("Binds only to %s. No remote mail connections." % host)
         print("Press Ctrl+C to stop.")
         sys.stdout.flush()
         try:
